@@ -16,7 +16,9 @@
 
 #define DG_MAGIC_REQ    0x51524744u  /* "DGRQ" */
 #define DG_MAGIC_RSP    0x53524744u  /* "DGRS" */
-#define DG_VERSION      1u
+/* 2: this proot understands DG_REMOVED.  The app answers a version-1
+ * question with the three version-1 verdicts only.  */
+#define DG_VERSION      2u
 
 /* What is about to be removed (the app's FileGuardOperation).  */
 #define DG_OP_UNLINK    1u
@@ -27,6 +29,10 @@
 #define DG_PROCEED      0
 #define DG_DENY         (-1)
 #define DG_INTERRUPTED  (-2)
+/* The app has taken the file away itself (moved it to its Trash): the
+ * syscall is not run and the tracee is told it succeeded.  Only ever the
+ * answer to DG_OP_UNLINK.  */
+#define DG_REMOVED      1
 
 typedef struct {
 	char *path;       /* absolute host path, no trailing slash */

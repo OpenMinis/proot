@@ -17,7 +17,9 @@
  * until it answers: every tracee of this proot stands still meanwhile (the
  * event loop is single-threaded; that is accepted, as it is for
  * native_offload).  The answer lets the syscall through, or fails it with
- * EPERM (refused) or EINTR (the command is being stopped).
+ * EPERM (refused) or EINTR (the command is being stopped), or - for an
+ * unlink the app has already carried out by moving the file to its Trash -
+ * cancels the syscall and reports success (DG_REMOVED).
  *
  * Every failure to get an answer for a protected root is a refusal, never a
  * silent delete: no socket, a connection that cannot be made, a reply that
@@ -256,7 +258,12 @@ int dg_ask(int fd, const DgRequest *request, DgResponse *response)
 	}
 	response->prefix[header[3]] = '\0';
 	if (response->verdict != DG_PROCEED && response->verdict != DG_DENY
-	    && response->verdict != DG_INTERRUPTED)
+	    && response->verdict != DG_INTERRUPTED && response->verdict != DG_REMOVED)
+		return -EPROTO;
+	/* "Removed" is an answer to an unlink and to nothing else: a
+	 * directory or a rename that is told so would report a success that
+	 * did not happen.  */
+	if (response->verdict == DG_REMOVED && request->op != DG_OP_UNLINK)
 		return -EPROTO;
 	return 0;
 }
@@ -442,7 +449,11 @@ static void birth_time(const char *path, DgRequest *request)
 #endif
 }
 
-/* The verdict for one removal of @path: 0, -EPERM or -EINTR.  */
+/* decide() says so when the app has removed the file itself.  */
+#define DG_FAKE_SUCCESS 1
+
+/* The verdict for one removal of @path: 0, -EPERM, -EINTR, or
+ * DG_FAKE_SUCCESS.  */
 static int decide(const Tracee *tracee, const Config *config, uint32_t op, const char *path, bool is_dir)
 {
 	const DgRoot *root = dg_match_root(&config->roots, path);
@@ -478,6 +489,9 @@ static int decide(const Tracee *tracee, const Config *config, uint32_t op, const
 		if (response.ttl_ms > 0 && response.prefix[0] == '/')
 			dg_cache_put(&cache, response.prefix, monotonic_ms() + response.ttl_ms);
 		return 0;
+	case DG_REMOVED:
+		/* Never cached: every file has to be handed to the app.  */
+		return DG_FAKE_SUCCESS;
 	case DG_INTERRUPTED:
 		return -EINTR;
 	default:
@@ -606,7 +620,22 @@ int delete_guard_callback(Extension *extension, ExtensionEvent event, intptr_t d
 		/* Already failing (readonly_paths, a bad path): keep that.  */
 		if (status < 0)
 			return 0;
-		return handle_sysenter_end(tracee, config);
+		status = handle_sysenter_end(tracee, config);
+		if (status == DG_FAKE_SUCCESS) {
+			/* The file is in the app's Trash: there is nothing left
+			 * for the kernel to unlink.  The syscall is cancelled
+			 * and its result set here, at enter -
+			 * translate_syscall_exit() keeps the result of a
+			 * syscall that was voided during enter (as fake_id0
+			 * and fake_netlink rely on).  The positive status ends
+			 * the walk over the extensions, so link2symlink does
+			 * not go looking for a file that is no longer there;
+			 * translate_syscall_enter() only acts on a negative
+			 * one.  */
+			set_sysnum(tracee, PR_void);
+			poke_reg(tracee, SYSARG_RESULT, 0);
+		}
+		return status;
 	}
 
 	default:

@@ -64,6 +64,9 @@ static void test_cache(void)
 	CHECK(!dg_cache_covers(&c, "/fill/0/x", 10));
 }
 
+/* The operation the next question is about.  */
+static uint32_t ask_op = DG_OP_REPLACE;
+
 /* A fake app in a child: reads one request, checks it, answers @verdict
  * (or with @garbage a wrong magic, or with @silent nothing at all).  */
 static int ask_with_fake_app(int32_t verdict, uint32_t ttl, const char *prefix, int garbage, int silent,
@@ -72,7 +75,7 @@ static int ask_with_fake_app(int32_t verdict, uint32_t ttl, const char *prefix, 
 	int sv[2];
 	pid_t pid;
 	int status, wstatus = 0;
-	DgRequest req = { .op = DG_OP_REPLACE, .tracee_pid = 4242, .proot_pid = 77, .is_dir = 1,
+	DgRequest req = { .op = ask_op, .tracee_pid = 4242, .proot_pid = 77, .is_dir = 1,
 			  .btime_sec = 1700000000, .btime_nsec = 5, .session = "sess-1",
 			  .host_path = "/data/a/shared/file.txt" };
 
@@ -87,7 +90,7 @@ static int ask_with_fake_app(int32_t verdict, uint32_t ttl, const char *prefix, 
 
 		close(sv[0]);
 		ok &= dg_read_all(sv[1], h, sizeof(h)) == 0;
-		ok &= h[0] == DG_MAGIC_REQ && h[1] == DG_VERSION && h[2] == DG_OP_REPLACE && h[3] == 4242
+		ok &= h[0] == DG_MAGIC_REQ && h[1] == DG_VERSION && h[2] == ask_op && h[3] == 4242
 			&& h[4] == 77 && h[5] == 1;
 		ok &= dg_read_all(sv[1], &sec, sizeof(sec)) == 0 && sec == 1700000000;
 		ok &= dg_read_all(sv[1], &len, 4) == 0 && len == 5;
@@ -137,6 +140,21 @@ static void test_ask(void)
 	/* Not an answer: an error, which the extension turns into a refusal.  */
 	CHECK(ask_with_fake_app(DG_PROCEED, 0, "", 1, 0, &rsp) == -EPROTO);
 	CHECK(ask_with_fake_app(7, 0, "", 0, 0, &rsp) == -EPROTO);
+	/* "The app moved it to its Trash": an answer to an unlink only.  For a
+	 * rename or a directory it is not an answer at all, so it is refused
+	 * like any other reply that makes no sense.  */
+	CHECK(DG_VERSION == 2u);
+	CHECK(ask_with_fake_app(DG_REMOVED, 0, "", 0, 0, &rsp) == -EPROTO);
+	ask_op = DG_OP_RMDIR;
+	CHECK(ask_with_fake_app(DG_REMOVED, 0, "", 0, 0, &rsp) == -EPROTO);
+	ask_op = DG_OP_UNLINK;
+	CHECK(ask_with_fake_app(DG_REMOVED, 0, "", 0, 0, &rsp) == 0);
+	CHECK(rsp.verdict == DG_REMOVED);
+	/* The other verdicts are unchanged for an unlink.  */
+	CHECK(ask_with_fake_app(DG_PROCEED, 0, "", 0, 0, &rsp) == 0 && rsp.verdict == DG_PROCEED);
+	CHECK(ask_with_fake_app(DG_DENY, 0, "", 0, 0, &rsp) == 0 && rsp.verdict == DG_DENY);
+	CHECK(ask_with_fake_app(2, 0, "", 0, 0, &rsp) == -EPROTO);
+	ask_op = DG_OP_REPLACE;
 	/* No answer within the read timeout.  */
 	CHECK(ask_with_fake_app(DG_PROCEED, 0, "", 0, 1, &rsp) == -ETIMEDOUT);
 }
