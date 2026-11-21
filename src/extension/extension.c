@@ -173,15 +173,22 @@ void inherit_extensions(Tracee *child, Tracee *parent, word_t clone_flags)
 	 * HOST_PATH before fake_id0 makes a path writable and
 	 * SYSCALL_ENTER_END before link2symlink moves a file, in every
 	 * generation: put it back at the head.  */
+	/* delete_guard goes to the head first and readonly_paths after it, so
+	 * the order is always readonly_paths, delete_guard, the rest.  */
 	if (child->extensions != NULL) {
-		Extension *extension;
-		LIST_FOREACH(extension, child->extensions, link) {
-			if (extension->callback == readonly_paths_callback) {
-				if (extension != LIST_FIRST(child->extensions)) {
-					LIST_REMOVE(extension, link);
-					LIST_INSERT_HEAD(child->extensions, extension, link);
+		static const extension_callback_t head_first[] = { delete_guard_callback, readonly_paths_callback };
+		size_t i;
+
+		for (i = 0; i < sizeof(head_first) / sizeof(head_first[0]); i++) {
+			Extension *extension;
+			LIST_FOREACH(extension, child->extensions, link) {
+				if (extension->callback == head_first[i]) {
+					if (extension != LIST_FIRST(child->extensions)) {
+						LIST_REMOVE(extension, link);
+						LIST_INSERT_HEAD(child->extensions, extension, link);
+					}
+					break;
 				}
-				break;
 			}
 		}
 	}

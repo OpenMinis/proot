@@ -504,6 +504,13 @@ int main(int argc, char *const argv[])
 	if (NULL == getenv("PROOT_NO_MOUNTINFO"))
 		initialize_extension(tracee, mountinfo_callback, NULL);
 
+	/* Asks the app before a file in a protected directory is removed.
+	 * Initialized just before readonly_paths, so it is second in the
+	 * list: after the read-only refusal, before link2symlink.  */
+	if (getenv("PROOT_DELETE_GUARD_ROOTS") != NULL
+	    && initialize_extension(tracee, delete_guard_callback, getenv("PROOT_DELETE_GUARD_ROOTS")) < 0)
+		note(tracee, WARNING, INTERNAL, "delete-guard not initialized");
+
 	/* Initialized last, so it is first in the extension list: its
 	 * HOST_PATH answer must reach fake_id0 before fake_id0 chmods a
 	 * protected path, and its SYSCALL_ENTER_END must refuse a write before
