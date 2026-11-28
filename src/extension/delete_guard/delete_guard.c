@@ -44,8 +44,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 
 #include "extension/delete_guard/delete_guard.h"
 
@@ -268,6 +270,28 @@ int dg_ask(int fd, const DgRequest *request, DgResponse *response)
 	return 0;
 }
 
+bool dg_call_survives(void (*call)(void))
+{
+	int wstatus = 0;
+	pid_t pid, got;
+
+	pid = fork();
+	if (pid < 0)
+		return false;
+	if (pid == 0) {
+		/* What a trap does to the caller, whatever its own setting.  */
+		signal(SIGSYS, SIG_DFL);
+		call();
+		_exit(0);
+	}
+	do {
+		got = waitpid(pid, &wstatus, 0);
+	} while (got < 0 && errno == EINTR);
+	if (got != pid)
+		return false;
+	return WIFEXITED(wstatus);
+}
+
 #ifndef DELETE_GUARD_PURE_ONLY
 
 /* ------------------------------------------------------------------ */
@@ -431,12 +455,41 @@ static void explain_failure(const Tracee *tracee, int error)
 	}
 }
 
-/* When the file was created, if the file system keeps that.  */
+#if defined(__NR_statx) && defined(STATX_BTIME)
+static void statx_root(void)
+{
+	struct statx stx;
+
+	(void) syscall(__NR_statx, AT_FDCWD, "/", 0, STATX_BTIME, &stx);
+}
+
+/* OpenMinis#626: Android 10 and older keep statx() out of an app's seccomp
+ * allow-list and answer it with SIGSYS (the reason proot emulates the
+ * tracee's statx in tracee/seccomp.c).  That signal is forced: proot
+ * ignoring SIGSYS does not help, the tracer dies, its tracees go on
+ * untraced - the unlink it was asked about runs on the guest path and
+ * fails with ENOENT, every later syscall in proot's filter gets ENOSYS,
+ * and the command exits 159.  So whether statx() may be called is asked
+ * once per proot, in a child.  */
+static bool statx_allowed(void)
+{
+	static int allowed = -1;
+
+	if (allowed < 0)
+		allowed = dg_call_survives(statx_root) ? 1 : 0;
+	return allowed == 1;
+}
+#endif
+
+/* When the file was created, if the file system keeps that and the host
+ * lets proot ask.  */
 static void birth_time(const char *path, DgRequest *request)
 {
 #if defined(__NR_statx) && defined(STATX_BTIME)
 	struct statx stx;
 
+	if (!statx_allowed())
+		return;
 	memset(&stx, 0, sizeof(stx));
 	if (syscall(__NR_statx, AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &stx) == 0
 	    && (stx.stx_mask & STATX_BTIME) != 0 && stx.stx_btime.tv_sec > 1) {

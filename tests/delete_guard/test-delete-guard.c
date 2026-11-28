@@ -175,12 +175,35 @@ static void test_peer_gone(void)
 	close(sv[0]);
 }
 
+static void returns(void) {}
+
+/* What a seccomp trap does: SIGSYS at its default action.  raise() honours
+ * SIG_IGN where a trap does not, so the child resetting SIGSYS is what
+ * makes this die like a trapped call.  */
+static void trapped(void) { raise(SIGSYS); }
+
+static void crashes(void) { raise(SIGSEGV); }
+
+/* OpenMinis#626: proot ignores SIGSYS, a trap kills it anyway; the probe
+ * must see the trap whatever the caller's own setting is.  */
+static void test_call_survives(void)
+{
+	void (*previous)(int) = signal(SIGSYS, SIG_IGN);
+
+	CHECK(dg_call_survives(returns));
+	CHECK(!dg_call_survives(trapped));
+	CHECK(!dg_call_survives(crashes));
+	/* The caller itself is untouched: still ignoring, still here.  */
+	CHECK(signal(SIGSYS, previous) == SIG_IGN);
+}
+
 int main(void)
 {
 	test_roots();
 	test_cache();
 	test_ask();
 	test_peer_gone();
+	test_call_survives();
 	if (failures != 0) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

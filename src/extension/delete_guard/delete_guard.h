@@ -92,4 +92,12 @@ extern void dg_cache_put(DgCache *cache, const char *prefix, uint64_t expires_ms
  * success, -errno when the app could not be asked or did not answer.  */
 extern int dg_ask(int fd, const DgRequest *request, DgResponse *response);
 
+/* Runs @call in a forked child with SIGSYS at its default action and says
+ * whether the child came back from it, i.e. whether this process may make
+ * that system call itself.  False when the child was killed (SIGSYS: a
+ * seccomp filter traps the call) or could not be started: a call the host
+ * may trap is then not made, since a trapped call kills the caller even
+ * when it ignores SIGSYS, as proot does.  */
+extern bool dg_call_survives(void (*call)(void));
+
 #endif /* DELETE_GUARD_H */
